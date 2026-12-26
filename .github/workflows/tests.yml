@@ -1,0 +1,61 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '41 5 * * 1' # new versions of the provider
+
+permissions:
+  contents: read
+
+jobs:
+  function:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13' # the runtime of the function
+      - run: pip install boto3
+      - run: python -m unittest discover tests
+
+  module:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.9.0', latest]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: ${{ matrix.version }}
+          tofu_wrapper: false
+      - run: tofu fmt -check -recursive -diff
+        if: matrix.version == 'latest'
+      - run: tofu init && tofu validate && tofu test
+      - run: pip install 'moto[server]' boto3
+      - run: |
+          moto_server -p 5000 > moto.log 2>&1 &
+          for i in $(seq 30); do curl -fs http://127.0.0.1:5000/moto-api/ > /dev/null && break; sleep 1; done
+          python tests/end_to_end.py tofu || { tail -50 moto.log; exit 1; }
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+      - run: terraform init && terraform validate && terraform test
+
+  tflint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: terraform-linters/setup-tflint@v6
+      - run: tflint --init --config "$PWD/.tflint.hcl" && tflint --recursive --config "$PWD/.tflint.hcl"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
